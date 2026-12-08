@@ -1,5 +1,5 @@
 // Service Worker - Mes Concerts PWA
-const CACHE_NAME = 'mes-concerts-v3.2';
+const CACHE_NAME = 'mes-concerts-v3.3';
 
 const ASSETS = [
   './',

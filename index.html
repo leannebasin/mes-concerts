@@ -170,35 +170,35 @@
   </section>
 
   <!-- =========================================================================
-       VUE : CLASSEMENT & NOTES DES CONCERTS
+       VUE : CLASSEMENT PAR ANNÉE (GLISSÉ / DÉPOSÉ)
        ========================================================================= -->
   <section class="view-container" id="view-classement">
-    <!-- Résumé KPI du classement -->
+    <!-- Sélecteur d'année (pills) -->
+    <div class="pill-carousel" id="ranking-year-pills"></div>
+
+    <!-- Résumé du classement de l'année -->
     <div class="ranking-header-card">
       <div class="ranking-kpi-item">
-        <span class="ranking-kpi-val" id="ranking-rated-count">0</span>
-        <span class="ranking-kpi-lbl">Concerts notés</span>
+        <span class="ranking-kpi-val" id="ranking-year-title">-</span>
+        <span class="ranking-kpi-lbl">Année classée</span>
       </div>
       <div class="ranking-kpi-divider"></div>
       <div class="ranking-kpi-item">
-        <span class="ranking-kpi-val" id="ranking-avg-score">- / 5</span>
-        <span class="ranking-kpi-lbl">Note moyenne</span>
+        <span class="ranking-kpi-val" id="ranking-total-count">0</span>
+        <span class="ranking-kpi-lbl">Concerts</span>
       </div>
     </div>
 
-    <!-- Podium des 3 Meilleurs Concerts (1er, 2e, 3e) -->
+    <!-- Podium des 3 Meilleurs Concerts de l'année (1er, 2e, 3e) -->
     <div class="podium-wrapper" id="podium-container"></div>
 
-    <!-- Filtres par note -->
-    <div class="pill-carousel" id="ranking-filter-pills">
-      <button class="pill active" data-filter="all">Tous les classés</button>
-      <button class="pill" data-filter="5">⭐⭐⭐⭐⭐ (5★)</button>
-      <button class="pill" data-filter="4">⭐⭐⭐⭐ (4★)</button>
-      <button class="pill" data-filter="3">⭐⭐⭐ (3★)</button>
-      <button class="pill" data-filter="unrated">✍️ À noter</button>
+    <!-- Consigne glissé-déposé -->
+    <div class="drag-hint-banner" id="ranking-drag-hint">
+      <span class="drag-hint-icon">🖐️</span>
+      <span>Maintenez <strong>⋮⋮</strong> et glissez (ou utilisez <strong>▲ ▼</strong>) pour classer vos concerts du meilleur au moins bon.</span>
     </div>
 
-    <!-- Liste ordonnée de tous les concerts classés -->
+    <!-- Liste ordonnée en glissé/déposé -->
     <div class="ranked-list-container" id="ranked-list"></div>
   </section>
 
@@ -360,23 +360,6 @@
         </select>
       </div>
 
-      <!-- Note personnelle (1 à 5 étoiles) -->
-      <div class="form-group">
-        <label class="form-label">Note personnelle (facultatif)</label>
-        <div class="star-rating-container" id="add-star-rating-box">
-          <div class="star-rating-widget" data-target="add-note">
-            <span class="star-item" data-value="1">★</span>
-            <span class="star-item" data-value="2">★</span>
-            <span class="star-item" data-value="3">★</span>
-            <span class="star-item" data-value="4">★</span>
-            <span class="star-item" data-value="5">★</span>
-          </div>
-          <span class="star-rating-label" id="add-rating-label">Non noté</span>
-          <button type="button" class="btn-clear-rating hidden" id="add-btn-clear-rating" title="Effacer la note">✕</button>
-          <input type="hidden" id="add-note" value="">
-        </div>
-      </div>
-
       <!-- Total Calculé en Direct -->
       <div class="live-cost-banner">
         <span class="live-cost-label">Coût personnel réel estimé :</span>
@@ -410,7 +393,7 @@
         <div class="kpi-title">Moyenne / événement</div>
         <div class="kpi-value" id="kpi-avg-spent">0.00 €</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-card kpi-card-clickable" id="kpi-card-cities" title="Voir les statistiques par ville">
         <div class="kpi-title">Villes visitées</div>
         <div class="kpi-value" id="kpi-cities">0</div>
       </div>
@@ -418,9 +401,19 @@
 
     <!-- Grille de graphiques -->
     <div class="charts-grid">
-      <!-- 1. Top Artistes -->
+      <!-- 1. Top Artistes (Principaux + Guests, Principaux, Guests) -->
       <div class="chart-card">
-        <h3 class="chart-title">🎤 Artistes principaux les plus vus</h3>
+        <div class="chart-card-header-stack">
+          <div class="chart-card-header">
+            <h3 class="chart-title">🎤 Artistes les plus vus</h3>
+            <span class="chart-badge-count" id="stats-artists-unique-count">0</span>
+          </div>
+          <div class="segmented-control" id="stats-artist-mode-switch">
+            <button type="button" class="seg-btn active" data-artist-mode="both">Principaux + Guests</button>
+            <button type="button" class="seg-btn" data-artist-mode="main">Principaux</button>
+            <button type="button" class="seg-btn" data-artist-mode="guests">Guests</button>
+          </div>
+        </div>
         <div class="chart-wrapper">
           <canvas id="chart-top-artists"></canvas>
         </div>
@@ -460,10 +453,26 @@
 
       <!-- 6. Compagnons -->
       <div class="chart-card">
-        <h3 class="chart-title">👥 Compagnons de concert</h3>
+        <div class="chart-card-header">
+          <h3 class="chart-title">👥 Compagnons de concert</h3>
+          <span class="chart-hint">Touchez pour détailler</span>
+        </div>
         <div class="chart-wrapper">
           <canvas id="chart-companions"></canvas>
         </div>
+        <div class="stats-chips-list" id="stats-companions-chips"></div>
+      </div>
+
+      <!-- 7. Villes visitées -->
+      <div class="chart-card chart-card-wide" id="stats-cities-card">
+        <div class="chart-card-header">
+          <h3 class="chart-title">🏙️ Statistiques par Ville</h3>
+          <span class="chart-hint">Touchez une ville pour le détail</span>
+        </div>
+        <div class="chart-wrapper">
+          <canvas id="chart-cities"></canvas>
+        </div>
+        <div class="stats-chips-list" id="stats-cities-chips"></div>
       </div>
     </div>
   </section>
@@ -668,23 +677,6 @@
             </select>
           </div>
 
-          <!-- Note personnelle (1 à 5 étoiles) -->
-          <div class="form-group">
-            <label class="form-label">Note personnelle (facultatif)</label>
-            <div class="star-rating-container" id="edit-star-rating-box">
-              <div class="star-rating-widget" data-target="edit-note">
-                <span class="star-item" data-value="1">★</span>
-                <span class="star-item" data-value="2">★</span>
-                <span class="star-item" data-value="3">★</span>
-                <span class="star-item" data-value="4">★</span>
-                <span class="star-item" data-value="5">★</span>
-              </div>
-              <span class="star-rating-label" id="edit-rating-label">Non noté</span>
-              <button type="button" class="btn-clear-rating hidden" id="edit-btn-clear-rating" title="Effacer la note">✕</button>
-              <input type="hidden" id="edit-note" value="">
-            </div>
-          </div>
-
           <div class="live-cost-banner">
             <span class="live-cost-label">Total recalculé :</span>
             <span class="live-cost-value" id="edit-total-live">0.00 €</span>
@@ -793,6 +785,22 @@
           </form>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- =========================================================================
+       MODAL : DÉTAIL STATISTIQUES (COMPAGNON, VILLE, ARTISTE)
+       ========================================================================= -->
+  <div class="modal-overlay hidden" id="modal-stats-detail">
+    <div class="modal-sheet modal-sheet-tall">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="stats-detail-title">Détails</h3>
+          <div class="stats-detail-subtitle" id="stats-detail-subtitle"></div>
+        </div>
+        <button class="btn-close-modal" id="btn-close-stats-detail">×</button>
+      </div>
+      <div class="modal-body" id="stats-detail-body"></div>
     </div>
   </div>
 

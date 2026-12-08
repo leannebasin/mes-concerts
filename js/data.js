@@ -133,7 +133,9 @@ class ConcertsDataManager {
       item.premiere_partie = cleanArtistNames(item.premiere_partie);
       item.guests = cleanArtistNames(item.guests);
       item.cout_total = this.calculateCost(item);
-      item.note = (item.note !== undefined && item.note !== null && item.note !== '') ? Number(item.note) : null;
+      if ('rang' in item) {
+        item.rang = (item.rang !== undefined && item.rang !== null && item.rang !== '') ? Number(item.rang) : null;
+      }
       if (!item.annee && item.date) {
         item.annee = item.date.includes('-') ? item.date.split('-')[0] : 'Inconnue';
       }
@@ -177,8 +179,7 @@ class ConcertsDataManager {
       merch: data.merch_inconnu ? null : (data.merch !== null && data.merch !== '' ? Number(data.merch) : null),
       articles_merch: data.articles_merch || '',
       accompagnateurs: data.accompagnateurs || '',
-      placement: data.placement || 'Fosse',
-      note: (data.note !== undefined && data.note !== null && data.note !== '') ? Number(data.note) : null
+      placement: data.placement || 'Fosse'
     };
 
     if (this.currentUser) {
@@ -216,11 +217,12 @@ class ConcertsDataManager {
       artistes: cleanArtistNames(data.artistes !== undefined ? data.artistes : current.artistes),
       premiere_partie: cleanArtistNames(data.premiere_partie !== undefined ? data.premiere_partie : current.premiere_partie),
       guests: cleanArtistNames(data.guests !== undefined ? data.guests : current.guests),
-      annee: (data.date && data.date.includes('-')) ? data.date.split('-')[0] : current.annee,
-      note: (data.note !== undefined && data.note !== null && data.note !== '')
-        ? Number(data.note)
-        : (data.note === null ? null : (current.note || null))
+      annee: (data.date && data.date.includes('-')) ? data.date.split('-')[0] : current.annee
     };
+
+    if (data.rang !== undefined) {
+      updated.rang = data.rang !== null && data.rang !== '' ? Number(data.rang) : null;
+    }
 
     updated.prix_billet = updated.prix_billet_inconnu ? null : (updated.prix_billet !== null && updated.prix_billet !== '' ? Number(updated.prix_billet) : null);
     updated.transport = updated.transport_inconnu ? null : (updated.transport !== null && updated.transport !== '' ? Number(updated.transport) : null);
@@ -247,12 +249,6 @@ class ConcertsDataManager {
     return updated;
   }
 
-  // Noter rapidement un concert (1 à 5 étoiles ou null)
-  async rateConcert(id, note) {
-    const val = (note !== null && note !== undefined && note !== '' && Number(note) > 0) ? Number(note) : null;
-    return await this.update(id, { note: val });
-  }
-
   // Concerts à venir (date >= aujourd'hui), tri chronologique croissant (plus proche en premier)
   getUpcomingConcerts() {
     const today = new Date().toISOString().split('T')[0];
@@ -269,27 +265,72 @@ class ConcertsDataManager {
       .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   }
 
-  // Concerts classés par note (du plus aimé au moins aimé)
-  getRankedConcerts(filter = 'all') {
-    if (filter === 'unrated') {
-      return this.events
-        .filter(e => !e.note || e.note < 1)
-        .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-    }
+  // Années disponibles pour le classement (concerts passés ou du jour uniquement)
+  getRankingYearsList() {
+    const today = new Date().toISOString().split('T')[0];
+    const years = new Set();
+    this.events.forEach(item => {
+      if (item.date && item.date > today) return;
+      const y = (item.annee && item.annee !== 'Inconnue')
+        ? item.annee
+        : (item.date && item.date.includes('-') ? item.date.split('-')[0] : null);
+      if (y) years.add(y);
+    });
+    return Array.from(years).sort().reverse();
+  }
 
-    let list = this.events.filter(e => e.note && e.note >= 1 && e.note <= 5);
-
-    if (filter !== 'all') {
-      const targetNote = Number(filter);
-      if (!isNaN(targetNote)) {
-        list = list.filter(e => e.note === targetNote);
-      }
-    }
+  // Concerts d'une année donnés triés pour le classement (rang 1..N puis non classés par date)
+  getConcertsForRankingYear(year) {
+    const today = new Date().toISOString().split('T')[0];
+    const list = this.events.filter(e => {
+      if (e.date && e.date > today) return false;
+      const y = (e.annee && e.annee !== 'Inconnue')
+        ? e.annee
+        : (e.date && e.date.includes('-') ? e.date.split('-')[0] : null);
+      return y === year;
+    });
 
     return list.sort((a, b) => {
-      if (b.note !== a.note) return b.note - a.note;
+      const rankA = (a.rang !== undefined && a.rang !== null && Number(a.rang) > 0) ? Number(a.rang) : Infinity;
+      const rankB = (b.rang !== undefined && b.rang !== null && Number(b.rang) > 0) ? Number(b.rang) : Infinity;
+      if (rankA !== rankB) return rankA - rankB;
       return (b.date || '').localeCompare(a.date || '');
     });
+  }
+
+  // Sauvegarde du nouvel ordre de classement (glissé-déposé) pour une année
+  async saveYearRanking(orderedIds) {
+    const updates = [];
+
+    orderedIds.forEach((id, index) => {
+      const newRang = index + 1;
+      const idx = this.events.findIndex(e => e.id === id);
+      if (idx !== -1) {
+        const oldRang = (this.events[idx].rang !== undefined && this.events[idx].rang !== null) ? Number(this.events[idx].rang) : null;
+        if (oldRang !== newRang) {
+          this.events[idx].rang = newRang;
+          updates.push({ id, rang: newRang });
+        }
+      }
+    });
+
+    if (updates.length === 0 || !window.supabaseClient) return;
+
+    try {
+      const results = await Promise.all(
+        updates.map(u =>
+          window.supabaseClient
+            .from('concerts')
+            .update({ rang: u.rang })
+            .eq('id', u.id)
+        )
+      );
+      const firstErr = results.find(r => r.error)?.error;
+      if (firstErr) throw firstErr;
+    } catch (err) {
+      console.error('Erreur sauvegarde classement Supabase:', err);
+      throw new Error('Erreur sauvegarde classement : ' + (err.message || err));
+    }
   }
 
   async delete(id) {
@@ -375,7 +416,7 @@ class ConcertsDataManager {
       "Transport inconnu", "Transport (€)",
       "Logement inconnu", "Logement (€)",
       "Merch inconnu", "Merch (€)", "Articles merch",
-      "Coût total (€)", "Accompagnateur(s)", "Placement", "Note"
+      "Coût total (€)", "Accompagnateur(s)", "Placement", "Rang"
     ];
 
     const escapeCSV = (val) => {
@@ -414,7 +455,7 @@ class ConcertsDataManager {
         e.cout_total !== null && e.cout_total !== undefined ? e.cout_total : '',
         e.accompagnateurs || '',
         e.placement || '',
-        e.note !== null && e.note !== undefined ? e.note : ''
+        e.rang !== null && e.rang !== undefined ? e.rang : ''
       ];
       rows.push(row.map(escapeCSV).join(','));
     });
@@ -484,7 +525,7 @@ class ConcertsDataManager {
                 articles_merch: row["Articles merch"] || '',
                 accompagnateurs: row["Accompagnateur(s)"] || '',
                 placement: row["Placement"] || 'Fosse',
-                note: toNum(row["Note"] || row["Note (1-5)"])
+                rang: toNum(row["Rang"])
               };
 
               if (this.currentUser) {

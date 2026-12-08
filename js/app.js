@@ -31,8 +31,8 @@ class ConcertsApp {
     this.setupSupabaseAuthModal();
     this.setupMainAuthScreen();
     this.setupInstallPrompt();
-    this.setupStarRatings();
-    this.setupRankingFilters();
+    this.rankingYear = null;
+    this.setupRankingDragAndDrop();
     this.setupNotifications();
     this.startCountdownTimer();
 
@@ -301,7 +301,11 @@ class ConcertsApp {
       const artists = e.artistes || 'Artiste inconnu';
       const eventName = e.nom_evenement ? `<div class="card-event-name">${this.escape(e.nom_evenement)}</div>` : '';
       const location = [e.lieu, e.ville].filter(Boolean).join(', ') || (e.pays || '');
-      const ratingBadge = (e.note && e.note >= 1) ? `<span class="badge-rating" title="Note : ${e.note}/5">★ ${e.note}/5</span>` : '';
+      let rankBadge = '';
+      if (e.rang && Number(e.rang) > 0) {
+        const medal = e.rang === 1 ? '🥇' : (e.rang === 2 ? '🥈' : (e.rang === 3 ? '🥉' : '🏆'));
+        rankBadge = `<span class="badge-rating" title="Classement ${this.escape(e.annee || '')}">${medal} #${e.rang}</span>`;
+      }
 
       let companionsBadges = '';
       if (e.accompagnateurs) {
@@ -315,7 +319,7 @@ class ConcertsApp {
               <span class="badge badge-date">${dateFormatted}</span>
               <span class="badge badge-type">${this.escape(e.type || 'Concert')}</span>
               <span class="badge badge-placement">${this.escape(e.placement || 'Fosse')}</span>
-              ${ratingBadge}
+              ${rankBadge}
             </div>
             <div class="card-cost">${costFormatted}</div>
           </div>
@@ -546,7 +550,6 @@ class ConcertsApp {
     const merchArticlesVal = this.getTagValues('add-tags-merch').join(', ');
     const accompagnateursVal = this.getTagValues('add-tags-acc').join(', ');
     const placementVal = document.getElementById('add-placement')?.value || 'Fosse';
-    const noteVal = document.getElementById('add-note')?.value;
 
     const newConcert = {
       date: dateVal,
@@ -569,8 +572,7 @@ class ConcertsApp {
       merch: prixMerch,
       articles_merch: merchArticlesVal,
       accompagnateurs: accompagnateursVal,
-      placement: placementVal,
-      note: (noteVal !== '' && noteVal !== null && noteVal !== undefined) ? Number(noteVal) : null
+      placement: placementVal
     };
 
     try {
@@ -594,7 +596,6 @@ class ConcertsApp {
       this.clearTags(`add-tags-${key}`);
     });
 
-    this.setStarRatingWidget('add-star-rating-box', null);
     this.updateLiveCost('add');
     this.populateDatalists();
   }
@@ -795,7 +796,6 @@ class ConcertsApp {
 
     document.getElementById('edit-placement').value = item.placement || 'Fosse';
 
-    this.setStarRatingWidget('edit-star-rating-box', item.note || null);
     this.updateLiveCost('edit');
 
     const modal = document.getElementById('modal-edit');
@@ -844,7 +844,6 @@ class ConcertsApp {
     const merchArticlesVal = this.getTagValues('edit-tags-merch').join(', ');
     const accompagnateursVal = this.getTagValues('edit-tags-acc').join(', ');
     const placementVal = document.getElementById('edit-placement')?.value;
-    const noteVal = document.getElementById('edit-note')?.value;
 
     try {
       await window.dataManager.update(this.editingId, {
@@ -868,8 +867,7 @@ class ConcertsApp {
         merch: prixMerch,
         articles_merch: merchArticlesVal,
         accompagnateurs: accompagnateursVal,
-        placement: placementVal,
-        note: (noteVal !== '' && noteVal !== null && noteVal !== undefined) ? Number(noteVal) : null
+        placement: placementVal
       });
 
       this.showToast('Concert modifié dans Supabase !', 'success');
@@ -1274,247 +1272,341 @@ class ConcertsApp {
   }
 
   // =========================================================================
-  // GESTION DES NOTES ET CLASSEMENT (1 à 5 étoiles)
+  // CLASSEMENT PAR ANNÉE EN GLISSÉ / DÉPOSÉ
   // =========================================================================
-  setupStarRatings() {
-    ['add', 'edit'].forEach(prefix => {
-      const box = document.getElementById(`${prefix}-star-rating-box`);
-      if (!box) return;
+  setupRankingDragAndDrop() {
+    this.dragState = null;
 
-      const stars = box.querySelectorAll('.star-item');
-      const clearBtn = document.getElementById(`${prefix}-btn-clear-rating`);
+    const onMove = (clientY, e) => {
+      if (!this.dragState) return;
+      if (e && e.cancelable) e.preventDefault();
 
-      stars.forEach(star => {
-        star.addEventListener('click', () => {
-          const val = Number(star.getAttribute('data-value'));
-          this.setStarRatingWidget(`${prefix}-star-rating-box`, val);
-        });
-      });
+      const { card, listEl } = this.dragState;
 
-      if (clearBtn) {
-        clearBtn.addEventListener('click', () => {
-          this.setStarRatingWidget(`${prefix}-star-rating-box`, null);
-        });
+      // Défilement automatique si le doigt approche des bords de l'écran
+      if (clientY < 100) {
+        window.scrollBy(0, -10);
+      } else if (clientY > window.innerHeight - 100) {
+        window.scrollBy(0, 10);
       }
-    });
-  }
 
-  setStarRatingWidget(boxId, val) {
-    const box = document.getElementById(boxId);
-    if (!box) return;
+      const siblings = Array.from(listEl.querySelectorAll('.ranked-item-card:not(.is-dragging)'));
+      let insertBeforeEl = null;
 
-    const prefix = boxId.startsWith('add') ? 'add' : 'edit';
-    const stars = box.querySelectorAll('.star-item');
-    const input = document.getElementById(`${prefix}-note`);
-    const label = document.getElementById(`${prefix}-rating-label`);
-    const clearBtn = document.getElementById(`${prefix}-btn-clear-rating`);
+      for (const sibling of siblings) {
+        const rect = sibling.getBoundingClientRect();
+        const midY = rect.top + rect.height / 2;
+        if (clientY < midY) {
+          insertBeforeEl = sibling;
+          break;
+        }
+      }
 
-    const labelsMap = {
-      1: '1 / 5 ★ Décevant',
-      2: '2 / 5 ★★ Moyen',
-      3: '3 / 5 ★★★ Bien',
-      4: '4 / 5 ★★★★ Très bon',
-      5: '5 / 5 ★★★★★ Exceptionnel !'
+      if (insertBeforeEl) {
+        if (card.nextElementSibling !== insertBeforeEl) {
+          listEl.insertBefore(card, insertBeforeEl);
+          this.refreshRankNumbersInDom();
+        }
+      } else {
+        if (listEl.lastElementChild !== card) {
+          listEl.appendChild(card);
+          this.refreshRankNumbersInDom();
+        }
+      }
     };
 
-    const num = (val !== null && val !== undefined && val !== '') ? Number(val) : null;
-    if (input) input.value = num !== null ? num : '';
+    const onEnd = async () => {
+      if (!this.dragState) return;
+      const { card } = this.dragState;
+      this.dragState = null;
 
-    stars.forEach(s => {
-      const sVal = Number(s.getAttribute('data-value'));
-      s.classList.toggle('active', num !== null && sVal <= num);
+      card.classList.remove('is-dragging');
+      document.body.classList.remove('dragging-active');
+
+      await this.commitDomRankingOrder();
+    };
+
+    document.addEventListener('touchmove', (e) => {
+      if (this.dragState && e.touches && e.touches[0]) {
+        onMove(e.touches[0].clientY, e);
+      }
+    }, { passive: false });
+
+    document.addEventListener('mousemove', (e) => {
+      if (this.dragState) {
+        onMove(e.clientY, e);
+      }
     });
 
-    if (label) {
-      label.textContent = num !== null ? (labelsMap[num] || `${num} / 5 ★`) : 'Non noté';
-    }
+    document.addEventListener('touchend', onEnd);
+    document.addEventListener('touchcancel', onEnd);
+    document.addEventListener('mouseup', onEnd);
+  }
 
-    if (clearBtn) {
-      clearBtn.classList.toggle('hidden', num === null);
+  refreshRankNumbersInDom() {
+    const listEl = document.getElementById('ranked-list');
+    if (!listEl) return;
+    const cards = Array.from(listEl.querySelectorAll('.ranked-item-card'));
+    cards.forEach((card, idx) => {
+      const pos = idx + 1;
+      const posEl = card.querySelector('.ranked-position');
+      if (posEl) {
+        posEl.textContent = `#${pos}`;
+        posEl.className = 'ranked-position' + (pos <= 3 ? ` top-${pos}` : '');
+      }
+      const btnUp = card.querySelector('.btn-rank-up');
+      const btnDown = card.querySelector('.btn-rank-down');
+      if (btnUp) btnUp.disabled = (idx === 0);
+      if (btnDown) btnDown.disabled = (idx === cards.length - 1);
+    });
+  }
+
+  async commitDomRankingOrder() {
+    const listEl = document.getElementById('ranked-list');
+    if (!listEl) return;
+
+    const orderedIds = Array.from(listEl.querySelectorAll('.ranked-item-card'))
+      .map(c => c.getAttribute('data-id'))
+      .filter(Boolean);
+
+    if (orderedIds.length === 0) return;
+
+    try {
+      await window.dataManager.saveYearRanking(orderedIds);
+      const updatedConcerts = window.dataManager.getConcertsForRankingYear(this.rankingYear);
+      this.renderRankingPodium(updatedConcerts);
+      this.renderCarnet();
+      this.showToast(`Classement ${this.rankingYear} enregistré !`, 'success');
+    } catch (err) {
+      this.showToast(err.message, 'error');
     }
   }
 
-  setupRankingFilters() {
-    this.rankingFilter = 'all';
-    const pills = document.querySelectorAll('#ranking-filter-pills .pill');
-    pills.forEach(p => {
-      p.addEventListener('click', () => {
-        pills.forEach(btn => btn.classList.remove('active'));
-        p.classList.add('active');
-        this.rankingFilter = p.getAttribute('data-filter') || 'all';
+  renderRankingYearPills(years) {
+    const container = document.getElementById('ranking-year-pills');
+    if (!container) return;
+
+    if (years.length === 0) {
+      container.innerHTML = '';
+      return;
+    }
+
+    container.innerHTML = years.map(y => {
+      const count = window.dataManager.getConcertsForRankingYear(y).length;
+      return `
+        <button class="pill-btn ${this.rankingYear === y ? 'active' : ''}" data-rank-year="${y}">
+          ${y} <span class="pill-count">${count}</span>
+        </button>
+      `;
+    }).join('');
+
+    container.querySelectorAll('[data-rank-year]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        this.rankingYear = btn.getAttribute('data-rank-year');
         this.renderRanking();
       });
     });
   }
 
-  renderRanking() {
-    const allEvents = window.dataManager.getAll();
-    const ratedEvents = allEvents.filter(e => e.note && e.note >= 1 && e.note <= 5);
-
-    // 1. KPI Stats du classement
-    const countEl = document.getElementById('ranking-rated-count');
-    const avgEl = document.getElementById('ranking-avg-score');
-
-    if (countEl) countEl.textContent = ratedEvents.length;
-    if (avgEl) {
-      if (ratedEvents.length > 0) {
-        const sum = ratedEvents.reduce((acc, curr) => acc + curr.note, 0);
-        const avg = (sum / ratedEvents.length).toFixed(1);
-        avgEl.textContent = `${avg} ★ / 5`;
-      } else {
-        avgEl.textContent = `- / 5`;
-      }
-    }
-
-    // 2. Podium des 3 Meilleurs Concerts (1er, 2e, 3e)
+  renderRankingPodium(concerts) {
     const podiumContainer = document.getElementById('podium-container');
-    if (podiumContainer) {
-      const top3 = [...ratedEvents].sort((a, b) => {
-        if (b.note !== a.note) return b.note - a.note;
-        return (b.date || '').localeCompare(a.date || '');
-      }).slice(0, 3);
+    if (!podiumContainer) return;
 
-      if (top3.length === 0) {
-        podiumContainer.innerHTML = `
-          <div style="text-align: center; color: var(--text-muted); font-size: 0.9rem; padding: 22px 10px; width: 100%;">
-            ⭐ Aucun concert noté pour l'instant.<br>Attribuez vos étoiles ci-dessous pour composer votre podium !
-          </div>
-        `;
-      } else {
-        let podiumHtml = '';
-
-        // 2e Place (Silver)
-        if (top3[1]) {
-          const c2 = top3[1];
-          podiumHtml += `
-            <div class="podium-col silver">
-              <div class="podium-card" data-id="${c2.id}">
-                <div class="podium-medal">🥈</div>
-                <strong class="podium-artist" title="${this.escape(c2.artistes)}">${this.escape(c2.artistes)}</strong>
-                <div class="podium-score">${'★'.repeat(c2.note)}</div>
-                <div class="podium-date">${this.formatDate(c2.date)}</div>
-              </div>
-            </div>
-          `;
-        } else {
-          podiumHtml += `<div class="podium-col silver"></div>`;
-        }
-
-        // 1ère Place (Gold)
-        const c1 = top3[0];
-        podiumHtml += `
-          <div class="podium-col gold">
-            <div class="podium-card" data-id="${c1.id}">
-              <div class="podium-medal">🥇</div>
-              <strong class="podium-artist" title="${this.escape(c1.artistes)}">${this.escape(c1.artistes)}</strong>
-              <div class="podium-score">${'★'.repeat(c1.note)}</div>
-              <div class="podium-date">${this.formatDate(c1.date)}</div>
-            </div>
-          </div>
-        `;
-
-        // 3e Place (Bronze)
-        if (top3[2]) {
-          const c3 = top3[2];
-          podiumHtml += `
-            <div class="podium-col bronze">
-              <div class="podium-card" data-id="${c3.id}">
-                <div class="podium-medal">🥉</div>
-                <strong class="podium-artist" title="${this.escape(c3.artistes)}">${this.escape(c3.artistes)}</strong>
-                <div class="podium-score">${'★'.repeat(c3.note)}</div>
-                <div class="podium-date">${this.formatDate(c3.date)}</div>
-              </div>
-            </div>
-          `;
-        } else {
-          podiumHtml += `<div class="podium-col bronze"></div>`;
-        }
-
-        podiumContainer.innerHTML = podiumHtml;
-
-        podiumContainer.querySelectorAll('.podium-card').forEach(card => {
-          card.addEventListener('click', () => {
-            const id = card.getAttribute('data-id');
-            if (id) this.openEditModal(id);
-          });
-        });
-      }
+    const hasAnyRanked = concerts.some(c => c.rang !== undefined && c.rang !== null && Number(c.rang) > 0);
+    if (!concerts || concerts.length === 0) {
+      podiumContainer.innerHTML = '';
+      return;
     }
 
-    // 3. Liste ordonnée selon filtre
-    const listContainer = document.getElementById('ranked-list');
-    if (!listContainer) return;
-
-    const filtered = window.dataManager.getRankedConcerts(this.rankingFilter || 'all');
-
-    if (filtered.length === 0) {
-      listContainer.innerHTML = `
-        <div class="empty-state" style="padding: 24px; text-align: center; color: var(--text-muted); font-size: 0.9rem;">
-          Aucun concert correspondant à ce filtre.
+    if (!hasAnyRanked) {
+      podiumContainer.innerHTML = `
+        <div class="podium-placeholder">
+          🏆 Glissez vos concerts de <strong>${this.escape(this.rankingYear)}</strong> pour établir votre podium !
         </div>
       `;
       return;
     }
 
-    let listHtml = '';
-    filtered.forEach((c, idx) => {
-      const pos = idx + 1;
-      const posClass = pos === 1 ? 'top-1' : (pos === 2 ? 'top-2' : (pos === 3 ? 'top-3' : ''));
-      const artists = c.artistes || 'Artiste inconnu';
-      const loc = [c.lieu, c.ville].filter(Boolean).join(', ');
+    const top3 = concerts.slice(0, 3);
+    let podiumHtml = '';
 
-      let starsHtml = `<div class="star-rating-widget" data-rate-id="${c.id}">`;
-      for (let s = 1; s <= 5; s++) {
-        const active = (c.note && s <= c.note) ? 'active' : '';
-        starsHtml += `<span class="star-item ${active}" data-star-val="${s}">★</span>`;
-      }
-      starsHtml += `</div>`;
-
-      listHtml += `
-        <div class="ranked-item-card" data-id="${c.id}">
-          <div class="ranked-position ${posClass}">#${pos}</div>
-          <div class="ranked-item-info">
-            <div class="ranked-item-artist">${this.escape(artists)}</div>
-            <div class="ranked-item-meta">${this.formatDate(c.date)} ${loc ? `• ${this.escape(loc)}` : ''}</div>
-          </div>
-          <div class="ranked-item-rating">
-            ${starsHtml}
+    // 2e Place (Silver)
+    if (top3[1]) {
+      const c2 = top3[1];
+      podiumHtml += `
+        <div class="podium-col silver">
+          <div class="podium-card" data-id="${c2.id}">
+            <div class="podium-medal">🥈</div>
+            <strong class="podium-artist" title="${this.escape(c2.artistes)}">${this.escape(c2.artistes || c2.nom_evenement)}</strong>
+            <div class="podium-score">#2</div>
+            <div class="podium-date">${this.formatDate(c2.date)}</div>
           </div>
         </div>
       `;
+    } else {
+      podiumHtml += `<div class="podium-col silver"></div>`;
+    }
+
+    // 1ère Place (Gold)
+    const c1 = top3[0];
+    podiumHtml += `
+      <div class="podium-col gold">
+        <div class="podium-card" data-id="${c1.id}">
+          <div class="podium-medal">🥇</div>
+          <strong class="podium-artist" title="${this.escape(c1.artistes)}">${this.escape(c1.artistes || c1.nom_evenement)}</strong>
+          <div class="podium-score">#1 de ${this.escape(this.rankingYear)}</div>
+          <div class="podium-date">${this.formatDate(c1.date)}</div>
+        </div>
+      </div>
+    `;
+
+    // 3e Place (Bronze)
+    if (top3[2]) {
+      const c3 = top3[2];
+      podiumHtml += `
+        <div class="podium-col bronze">
+          <div class="podium-card" data-id="${c3.id}">
+            <div class="podium-medal">🥉</div>
+            <strong class="podium-artist" title="${this.escape(c3.artistes)}">${this.escape(c3.artistes || c3.nom_evenement)}</strong>
+            <div class="podium-score">#3</div>
+            <div class="podium-date">${this.formatDate(c3.date)}</div>
+          </div>
+        </div>
+      `;
+    } else {
+      podiumHtml += `<div class="podium-col bronze"></div>`;
+    }
+
+    podiumContainer.innerHTML = podiumHtml;
+
+    podiumContainer.querySelectorAll('.podium-card').forEach(card => {
+      card.addEventListener('click', () => {
+        const id = card.getAttribute('data-id');
+        if (id) this.openEditModal(id);
+      });
+    });
+  }
+
+  renderRanking() {
+    const years = window.dataManager.getRankingYearsList();
+    if (!this.rankingYear || !years.includes(this.rankingYear)) {
+      this.rankingYear = years.length > 0 ? years[0] : null;
+    }
+
+    this.renderRankingYearPills(years);
+
+    const yearTitleEl = document.getElementById('ranking-year-title');
+    const totalCountEl = document.getElementById('ranking-total-count');
+    const dragHintEl = document.getElementById('ranking-drag-hint');
+    const listContainer = document.getElementById('ranked-list');
+
+    if (!this.rankingYear) {
+      if (yearTitleEl) yearTitleEl.textContent = '-';
+      if (totalCountEl) totalCountEl.textContent = '0';
+      if (dragHintEl) dragHintEl.classList.add('hidden');
+      this.renderRankingPodium([]);
+      if (listContainer) {
+        listContainer.innerHTML = `
+          <div class="empty-state" style="padding: 28px; text-align: center; color: var(--text-muted); font-size: 0.9rem;">
+            Aucun concert passé à classer pour le moment.
+          </div>
+        `;
+      }
+      return;
+    }
+
+    const concerts = window.dataManager.getConcertsForRankingYear(this.rankingYear);
+    if (yearTitleEl) yearTitleEl.textContent = this.rankingYear;
+    if (totalCountEl) totalCountEl.textContent = concerts.length;
+    if (dragHintEl) dragHintEl.classList.toggle('hidden', concerts.length < 2);
+
+    this.renderRankingPodium(concerts);
+
+    if (!listContainer) return;
+    if (concerts.length === 0) {
+      listContainer.innerHTML = `
+        <div class="empty-state" style="padding: 24px; text-align: center; color: var(--text-muted); font-size: 0.9rem;">
+          Aucun concert pour cette année.
+        </div>
+      `;
+      return;
+    }
+
+    listContainer.innerHTML = concerts.map((c, idx) => {
+      const pos = idx + 1;
+      const posClass = pos <= 3 ? `top-${pos}` : '';
+      const artists = c.artistes || c.nom_evenement || 'Artiste inconnu';
+      const subEvent = (c.artistes && c.nom_evenement) ? ` (${c.nom_evenement})` : '';
+      const loc = [c.lieu, c.ville].filter(Boolean).join(', ');
+      const isUnranked = !(c.rang && Number(c.rang) > 0);
+
+      return `
+        <div class="ranked-item-card ${isUnranked ? 'unranked' : ''}" data-id="${c.id}">
+          <button type="button" class="drag-handle" aria-label="Glisser pour déplacer" title="Maintenir et glisser">⋮⋮</button>
+          <div class="ranked-position ${posClass}">#${pos}</div>
+          <div class="ranked-item-info">
+            <div class="ranked-item-artist">${this.escape(artists)}${this.escape(subEvent)}</div>
+            <div class="ranked-item-meta">${this.formatDate(c.date)}${loc ? ` • ${this.escape(loc)}` : ''}</div>
+          </div>
+          <div class="ranked-move-actions">
+            <button type="button" class="btn-rank-step btn-rank-up" ${idx === 0 ? 'disabled' : ''} title="Monter">▲</button>
+            <button type="button" class="btn-rank-step btn-rank-down" ${idx === concerts.length - 1 ? 'disabled' : ''} title="Descendre">▼</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    // Liaison glissé / déposé sur chaque poignée (tactile iOS + souris)
+    listContainer.querySelectorAll('.drag-handle').forEach(handle => {
+      const card = handle.closest('.ranked-item-card');
+
+      handle.addEventListener('touchstart', (e) => {
+        if (!e.touches || !e.touches[0]) return;
+        e.preventDefault();
+        this.dragState = { card, listEl: listContainer, startY: e.touches[0].clientY };
+        card.classList.add('is-dragging');
+        document.body.classList.add('dragging-active');
+      }, { passive: false });
+
+      handle.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        this.dragState = { card, listEl: listContainer, startY: e.clientY };
+        card.classList.add('is-dragging');
+        document.body.classList.add('dragging-active');
+      });
     });
 
-    listContainer.innerHTML = listHtml;
-
-    // Modification de la note en un clic directement depuis le classement
-    listContainer.querySelectorAll('.star-item').forEach(star => {
-      star.addEventListener('click', async (e) => {
+    // Boutons rapides ▲ / ▼
+    listContainer.querySelectorAll('.btn-rank-up').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
         e.stopPropagation();
-        const parentWidget = star.closest('[data-rate-id]');
-        const concertId = parentWidget.getAttribute('data-rate-id');
-        const newScore = Number(star.getAttribute('data-star-val'));
-
-        const currentItem = window.dataManager.getById(concertId);
-        const finalScore = (currentItem && currentItem.note === newScore) ? null : newScore;
-
-        try {
-          await window.dataManager.rateConcert(concertId, finalScore);
-          if (finalScore) {
-            this.showToast(`Note de ${finalScore}★ enregistrée !`, 'success');
-          } else {
-            this.showToast('Note retirée.', 'warning');
-          }
-          this.renderRanking();
-          this.renderCarnet();
-        } catch (err) {
-          this.showToast(err.message, 'error');
+        const card = btn.closest('.ranked-item-card');
+        const prev = card?.previousElementSibling;
+        if (card && prev) {
+          listContainer.insertBefore(card, prev);
+          this.refreshRankNumbersInDom();
+          await this.commitDomRankingOrder();
         }
       });
     });
 
+    listContainer.querySelectorAll('.btn-rank-down').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const card = btn.closest('.ranked-item-card');
+        const next = card?.nextElementSibling;
+        if (card && next) {
+          listContainer.insertBefore(next, card);
+          this.refreshRankNumbersInDom();
+          await this.commitDomRankingOrder();
+        }
+      });
+    });
+
+    // Clic sur la carte pour voir/modifier le concert
     listContainer.querySelectorAll('.ranked-item-card').forEach(card => {
       card.addEventListener('click', (e) => {
-        if (e.target.closest('.star-rating-widget')) return;
+        if (e.target.closest('.drag-handle') || e.target.closest('.ranked-move-actions')) return;
         const id = card.getAttribute('data-id');
         if (id) this.openEditModal(id);
       });
@@ -1622,7 +1714,7 @@ class ConcertsApp {
           <span class="reminder-banner-icon">✨</span>
           <div class="reminder-banner-text">
             <strong>C'ÉTAIT HIER SOIR : ${this.escape(artist)}</strong>
-            <span>Cliquez ici pour noter le concert et compléter vos souvenirs (guests, merch...).</span>
+            <span>Cliquez ici pour compléter vos souvenirs (guests, merch...) et le classer.</span>
           </div>
         </div>
         <button class="btn-close-reminder" id="btn-close-reminder-banner" title="Fermer">✕</button>
@@ -1643,7 +1735,7 @@ class ConcertsApp {
         if (!localStorage.getItem(notifKey) || forceSystemNotif) {
           try {
             new Notification(`✨ Souvenirs d'hier : ${artist}`, {
-              body: `Alors, c'était comment ? Ouvre l'app pour donner ta note et renseigner les guests !`,
+              body: `Alors, c'était comment ? Ouvre l'app pour le classer et renseigner les guests !`,
               icon: 'icons/apple-touch-icon.png'
             });
             localStorage.setItem(notifKey, 'true');
